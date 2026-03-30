@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>QR P2P File Share</title>
+
+  <!-- ✅ Stable QR + Scanner -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode/1.5.1/qrcode.min.js"></script>
+  <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+
+  <style>
+    #dot {
+      width: 15px;
+      height: 15px;
+      border-radius: 50%;
+      background: red;
+      display: inline-block;
+    }
+  </style>
+</head>
+<body>
+
+<h2>QR P2P File Share</h2>
+
+<p>Status: <span id="dot"></span></p>
+
+<button onclick="createOffer()">Create Offer QR</button>
+<button onclick="scanQR()">Scan QR</button>
+
+<br><br>
+
+<canvas id="qrcode"></canvas>
+
+<br><br>
+
+<div id="reader" style="width:300px;"></div>
+
+<br>
+
+<input type="file" id="file">
+<button onclick="sendFile()">Send File</button>
+
+<p id="log"></p>
+<a id="download"></a>
+
+<script>
+let pc = new RTCPeerConnection({
+  iceServers: [{ urls: "stun:stun.l.google.com:19302" }]
+});
+
+let dc;
+let chunks = [];
+
+// 🟢 UI
+function green(on){
+  document.getElementById("dot").style.background = on ? "green" : "red";
+}
+
+function log(msg){
+  document.getElementById("log").innerText = msg;
+}
+
+// 🔥 Receive channel
+pc.ondatachannel = e=>{
+  dc = e.channel;
+  setupDC();
+};
+
+function setupDC(){
+  dc.onopen = ()=>{
+    green(true);
+    log("Connected ✅");
+  };
+
+  dc.onmessage = e=>{
+    chunks.push(e.data);
+    log("Receiving file...");
+  };
+
+  dc.onclose = ()=>{
+    const blob = new Blob(chunks);
+    const url = URL.createObjectURL(blob);
+
+    const a = document.getElementById("download");
+    a.href = url;
+    a.innerText = "Download File";
+
+    log("File received ✅");
+  };
+}
+
+// 🟢 Create Offer QR (with ICE complete)
+async function createOffer(){
+  dc = pc.createDataChannel("file");
+  setupDC();
+
+  const offer = await pc.createOffer();
+  await pc.setLocalDescription(offer);
+
+  pc.onicecandidate = (event)=>{
+    if(!event.candidate){
+      QRCode.toCanvas(
+        document.getElementById("qrcode"),
+        JSON.stringify(pc.localDescription),
+        function(err){
+          if(err) console.error(err);
+          else log("Offer QR Ready ✅");
+        }
+      );
+    }
+  };
+}
+
+// 📷 Scan QR
+function scanQR(){
+  const html5QrCode = new Html5Qrcode("reader");
+
+  html5QrCode.start(
+    { facingMode: "environment" },
+    { fps: 10 },
+    async (decodedText)=>{
+
+      await html5QrCode.stop();
+
+      const data = JSON.parse(decodedText);
+
+      // 🔵 If Offer
+      if(data.type === "offer"){
+        await pc.setRemoteDescription(data);
+
+        const answer = await pc.createAnswer();
+        await pc.setLocalDescription(answer);
+
+        pc.onicecandidate = (event)=>{
+          if(!event.candidate){
+            QRCode.toCanvas(
+              document.getElementById("qrcode"),
+              JSON.stringify(pc.localDescription)
+            );
+            log("Answer QR Ready ✅");
+          }
+        };
+      }
+
+      // 🔁 If Answer
+      if(data.type === "answer"){
+        await pc.setRemoteDescription(data);
+        log("Connected (waiting data channel)...");
+      }
+    }
+  ).catch(err=>{
+    log("Camera error: " + err);
+  });
+}
+
+// 📤 Send File
+function sendFile(){
+  const file = document.getElementById("file").files[0];
+  if(!file) return alert("Select file");
+
+  log("Sending file...");
+
+  const reader = new FileReader();
+
+  reader.onload = ()=>{
+    dc.send(reader.result);
+    dc.close();
+    log("File sent ✅");
+  };
+
+  reader.readAsArrayBuffer(file);
+}
+</script>
+
+</body>
+</html>
